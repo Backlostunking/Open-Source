@@ -1,99 +1,233 @@
--- version 0.09 [beta]
+-- version 1.6.8
 --[[
--- Quick Example:
-hook_connection, restore_connection, is_connection_hooked, get_hook_connections = loadstring(game:HttpGet("https://github.com/Backlostunking/Open-Source/raw/refs/heads/main/Function/RBXSignal.luau"))()
+-- comment from fxengif: Quick Example:
+hook_connection, restore_connection, is_connection_hooked, get_hook_connections, restore_all_connections = loadstring(game:HttpGet("https://github.com/Backlostunking/Open-Source/raw/refs/heads/main/Function/RBXSignal.luau"))()
 for i, r in pairs(game:GetDescendants()) do
     if r:IsA('RemoteEvent') then
-        local TargetSignal, signal = r.OnClientEvent, 'OnClientEvent'
-        local already_hook = is_connection_hooked(r, signal)
-        -- if already_hook then continue end
+        local TargetSignal, key = r.OnClientEvent, 'OnClientEvent'
+        local already_hook = is_connection_hooked(r, key)
         print("Found:", i, r:GetFullName(), "Already Hook:", already_hook)
-        local signal, state = hook_connection(r, signal, TargetSignal, function(...)
-            print(r.Name, "Was Called with arg Passed:", ...)
-        end)
-        print(`Hook: {signal}, Success: {state}`)
-        -- local success = restore_connection(r, signal)
-        -- print("Restore:", signal, state, success)
+        if not already_hook then
+            local hookKey, success = hook_connection(r, key, TargetSignal, function(...)
+                print(r.Name, "Was Called with arg Passed:", ...)
+            end)
+            print(`Hook: {hookKey}, Success: {success}`)
+            -- local restored = restore_connection(r, hookKey)
+            -- local restored = restore_connection(r, hookKey, .8000) -- delayed
+            -- print("Restore:", hookKey, restored)
+        end
     end
 end
 ]]
+-- comment from artsynia: wait can i have the wacom ptk 470?
+-- comment from fxengif: maybe i will, but can you keep the wacom ctl 472 :idk_noa:
 local t, f = true, false
+local typeofValue = (type(typeof) == "function" and typeof) or type
 local genv = (type(getgenv) == "function" and getgenv()) or _G
-genv._connection_hooks = genv._connection_hooks or {}
-function get_hook_connections()
-    return genv._connection_hooks
+if type(genv) ~= "table" then genv = _G end
+local function yIndex(value: any, index: any): any
+    if value == nil then return nil end
+    local reply, result = pcall(function()
+        return value[index]
+    end)
+    if reply then return result end
+    return nil
 end
-function is_connection_hooked(obj: Instance?, k: string?): boolean
-    if typeof(obj) ~= "Instance" or type(k) ~= "string" then return f end
-    local od = genv._connection_hooks[obj]
-    if not od then return f end
-    local sd = od[k]
-    if not sd or not sd.connections then return f end
-    return #sd.connections > 0
+local function getHooks(): { [any]: any }
+    local hooks = yIndex(genv, "_connection_hooks")
+    if type(hooks) ~= "table" then
+        hooks = {}
+        genv._connection_hooks = hooks
+        pcall(setmetatable, hooks, {__mode = "k"})
+    end
+    return hooks
 end
-function restore_connection(obj: Instance, k: string): boolean
-    if not is_connection_hooked(obj, k) then return f end
-    local od = genv._connection_hooks[obj]
-    local sd = od[k]
-    if not sd then return f end
-    local s = true
-    for _, c in pairs(sd.connections) do
-        local su = pcall(function()
-            local s = pcall(c.Disconnect, c)
-            if not s then s = pcall(c.disconnect, c) end
-            return s
-        end)
-        if not su then
-            s = false
+local function isInstance(value: any): boolean
+    if typeofValue(value) == "Instance" then return t end
+    if typeofValue ~= typeof then return type(value) == "userdata" end
+    return f
+end
+local function isSignal(value: any): boolean
+    if typeofValue(value) == "RBXScriptSignal" then return t end
+    local valueType = type(value)
+    if valueType ~= "userdata" and valueType ~= "table" then return f end
+    return type(yIndex(value, "Connect")) == "function" or type(yIndex(value, "connect")) == "function" or type(yIndex(value, "Once")) == "function" or type(yIndex(value, "once")) == "function"
+end
+local function isValidConnection(connection: any): boolean
+    local connectionType = type(connection)
+    if connectionType ~= "userdata" and connectionType ~= "table" then return f end
+    return type(yIndex(connection, "Disconnect")) == "function" or type(yIndex(connection, "disconnect")) == "function"
+end
+local function yDisconnect(connection: any): boolean
+    if not isValidConnection(connection) then return f end
+    local disconnect = yIndex(connection, "Disconnect")
+    if type(disconnect) ~= "function" then disconnect = yIndex(connection, "disconnect") end
+    if type(disconnect) ~= "function" then return f end
+    return pcall(disconnect, connection)
+end
+local function yConnect(signal: any, callback: (...any) -> (), usingOnce: boolean?): any
+    local names = usingOnce and {"Once", "once", "Connect", "connect"} or {"Connect", "connect"}
+    for _, name in ipairs(names) do
+        local method = yIndex(signal, name)
+        if type(method) == "function" then
+            local reply, connection = pcall(method, signal, callback)
+            if reply and isValidConnection(connection) then
+                return connection
+            end
         end
     end
-    od[k] = nil
-    if next(od) == nil then
-        genv._connection_hooks[obj] = nil
-    end
-    return s
+    return nil
 end
-function hook_connection(obj: Instance, k: string, signal: RBXScriptSignal, func: (...any) -> (), usingOnce: boolean?, autoRestore: boolean?): any?
-    if typeof(obj) ~= "Instance" or type(k) ~= "string" or typeof(signal) ~= "RBXScriptSignal" then return nil end
-    if autoRestore then restore_connection(obj, k) end
-    if type(func) ~= "function" then return nil end
-    local od = genv._connection_hooks[obj]
-    if not od then
-        od = {}
-        genv._connection_hooks[obj] = od
+local function ySchedule(callback: () -> boolean, delayTime: number): boolean
+    local taskLib = type(task) == "table" and task or yIndex(genv, "task")
+    local taskDelay = taskLib and yIndex(taskLib, "delay")
+    if type(taskDelay) == "function" then
+        local reply = pcall(taskDelay, delayTime, callback)
+        if reply then return t end
     end
-    local sd = od[k]
-    if not sd then
-        sd = {connections = {}}
-        od[k] = sd
+    local delayFunction = type(delay) == "function" and delay or nil
+    if type(delayFunction) == "function" then
+        local reply = pcall(delayFunction, delayTime, callback)
+        if reply then return t end
     end
-    if #sd.connections > 0 then return nil end
-    local conn
+    local taskSpawn = taskLib and yIndex(taskLib, "spawn")
+    local taskWait = taskLib and yIndex(taskLib, "wait")
+    if type(taskSpawn) == "function" and type(taskWait) == "function" then
+        local reply = pcall(taskSpawn, function()
+            pcall(taskWait, delayTime)
+            callback()
+        end)
+        if reply then return t end
+    end
+    local spawnFunction = type(spawn) == "function" and spawn or nil
+    local waitFunction = type(wait) == "function" and wait or nil
+    if type(spawnFunction) == "function" and type(waitFunction) == "function" then
+        local reply = pcall(spawnFunction, function()
+            pcall(waitFunction, delayTime)
+            callback()
+        end)
+        if reply then return t end
+    end
+    return callback()
+end
+local function yRestoreNow(obj: any, key: string): boolean
+    local hooks = getHooks()
+    local objectHooks = yIndex(hooks, obj)
+    if type(objectHooks) ~= "table" then return f end
+    local signalHooks = yIndex(objectHooks, key)
+    if type(signalHooks) ~= "table" then return f end
+    local success = t
+    local connections = yIndex(signalHooks, "connections")
+    if type(connections) == "table" then
+        for index = #connections, 1, -1 do
+            local connection = connections[index]
+            if isValidConnection(connection) and not yDisconnect(connection) then
+                success = f
+            end
+            connections[index] = nil
+        end
+    end
+    objectHooks[key] = nil
+    if next(objectHooks) == nil then
+        hooks[obj] = nil
+    end
+    return success
+end
+function get_hook_connections(): { [any]: any }
+    return getHooks()
+end
+function is_connection_hooked(obj: Instance?, key: string?): boolean
+    if not isInstance(obj) or type(key) ~= "string" then return f end
+    local objectHooks = yIndex(getHooks(), obj)
+    if type(objectHooks) ~= "table" then return f end
+    local signalHooks = yIndex(objectHooks, key)
+    if type(signalHooks) ~= "table" then return f end
+    local connections = yIndex(signalHooks, "connections")
+    if type(connections) ~= "table" then return f end
+    return #connections > 0
+end
+function restore_connection(obj: Instance?, key: string?, delayTime: number?): boolean
+    if not isInstance(obj) or type(key) ~= "string" then return f end
+    local signalHooks = yIndex(yIndex(getHooks(), obj), key)
+    if type(signalHooks) ~= "table" then return f end
+    if type(delayTime) == "number" and delayTime > 0 then
+        return ySchedule(function(): boolean
+            local objectHooks = yIndex(getHooks(), obj)
+            if type(objectHooks) ~= "table" then return f end
+            if yIndex(objectHooks, key) ~= signalHooks then return f end
+            return yRestoreNow(obj, key)
+        end, delayTime)
+    end
+    return yRestoreNow(obj, key)
+end
+function restore_all_connections(delayTime: number?): boolean
+    local entries = {}
+    local hooks = getHooks()
+    for obj, objectHooks in pairs(hooks) do
+        if type(objectHooks) == "table" then
+            for key, signalHooks in pairs(objectHooks) do
+                if type(signalHooks) == "table" then
+                    table.insert(entries, {object = obj, key = key, signalHooks = signalHooks})
+                end
+            end
+        end
+    end
+    if #entries == 0 then return t end
+    local function restoreEntries(): boolean
+        local success = t
+        for _, entry in ipairs(entries) do
+            local objectHooks = yIndex(getHooks(), entry.object)
+            if type(objectHooks) == "table" and yIndex(objectHooks, entry.key) == entry.signalHooks then
+                if not yRestoreNow(entry.object, entry.key) then
+                    success = f
+                end
+            end
+        end
+        return success
+    end
+    if type(delayTime) == "number" and delayTime > 0 then
+        return ySchedule(restoreEntries, delayTime)
+    end
+    return restoreEntries()
+end
+function hook_connection(obj: Instance?, key: string?, signal: RBXScriptSignal?, func: ((...any) -> ())?, usingOnce: boolean?, autoRestore: boolean?): (string?, boolean)
+    if not isInstance(obj) or type(key) ~= "string" or not isSignal(signal) or type(func) ~= "function" then
+        return nil, f
+    end
+    if autoRestore then restore_connection(obj, key) end
+    local hooks = getHooks()
+    local objectHooks = yIndex(hooks, obj)
+    if type(objectHooks) ~= "table" then
+        objectHooks = {}
+        hooks[obj] = objectHooks
+    end
+    local signalHooks = yIndex(objectHooks, key)
+    if type(signalHooks) ~= "table" then
+        signalHooks = {connections = {}}
+        objectHooks[key] = signalHooks
+    end
+    local connections = yIndex(signalHooks, "connections")
+    if type(connections) ~= "table" then
+        connections = {}
+        signalHooks.connections = connections
+    end
+    if #connections > 0 then return nil, f end
+    local once = usingOnce == true
     local callback = function(...)
         pcall(func, ...)
-        if usingOnce then restore_connection(obj, k) end
-    end
-    local ss = pcall(function()
-        if usingOnce then
-            s, c = pcall(signal.Once, signal, callback)
-        else
-            s, c = pcall(signal.Connect, signal, callback)
+        if once then
+            restore_connection(obj, key)
         end
-        return s
-    end)
-    if not ss then
-        ss = pcall(function()
-            if usingOnce then
-                s, c = pcall(signal.once, signal, callback)
-            else
-                s, c = pcall(signal.connect, signal, callback)
-            end
-            return s
-        end)
     end
-    if not (s or c) then return nil end
-    conn = c
-    table.insert(sd.connections, conn)
-    return signal, s
+    local connection = yConnect(signal, callback, once)
+    if not connection then
+        objectHooks[key] = nil
+        if next(objectHooks) == nil then
+            hooks[obj] = nil
+        end
+        return nil, f
+    end
+    table.insert(connections, connection)
+    return key, t
 end
-return hook_connection, restore_connection, is_connection_hooked, get_hook_connections
+return hook_connection, restore_connection, is_connection_hooked, get_hook_connections, restore_all_connections
