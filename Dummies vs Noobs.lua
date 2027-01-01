@@ -1,54 +1,536 @@
 --[[
-    comment by fxengif: このスクリプトはテスト自由に使ったり、改変したりしてください！
-    comment by artsynia: this script is for testing. feel free to use or modify it!
+    comment by fxengif: テストや改変、ご自由にどうぞ！
+    comment by artsynia: feel free to test and modify!
 ]]
+local function c_caller(valueType, value, shouldCall, ...)
+    if type(value) == valueType then
+        if shouldCall then
+            local success, result = pcall(value)
+            if success then
+                return result
+            end
+            return
+        end
+        return value
+    end
+    return ...
+end
+local typeofValue = (type(typeof) == "function" and typeof) or type
+local function c_type(expectedType, value, useTypeof)
+    local checker = useTypeof and typeofValue or type
+    return checker(value) == expectedType
+end
+local function safeIndex(object, key)
+    if object == nil then return end
+    local success, value = pcall(function()
+        return object[key]
+    end)
+    if success then
+        return value
+    end
+    return nil
+end
+local getgenvFunction = c_caller("function", getgenv, false, nil)
+local Genv = getgenvFunction and c_caller("function", getgenvFunction, true, nil) or nil
+if type(Genv) ~= "table" then
+    Genv = _G
+end
+if type(Genv) ~= "table" then
+    Genv = {}
+end
+local function executorFunction(name, fallback)
+    local value = safeIndex(Genv, name)
+    if type(value) ~= "function" then
+        value = safeIndex(_G, name)
+    end
+    if type(value) == "function" then
+        return value
+    end
+    return fallback
+end
+local function nestedExecutorFunction(tableName, key)
+    local tbl = safeIndex(Genv, tableName)
+    if type(tbl) ~= "table" then
+        tbl = safeIndex(_G, tableName)
+    end
+    if type(tbl) ~= "table" then
+        return nil
+    end
+    local fn = safeIndex(tbl, key)
+    if type(fn) == "function" then
+        return fn
+    end
+    return nil
+end
+local loadChunk = executorFunction("loadstring") or executorFunction("load") or loadstring or load
+local requestFunction = executorFunction("http_request") or executorFunction("request") or http_request or request
+if not requestFunction then requestFunction = nestedExecutorFunction("syn", "request") or nestedExecutorFunction("http", "request") or nestedExecutorFunction("fluxus", "request") end
+local realNewcclosure = (type(newcclosure) == "function" and newcclosure) or executorFunction("newcclosure")
+local newcclosure = realNewcclosure or function(fn) return fn end
+local cloneref = executorFunction("cloneref") or executorFunction("clonereference") or cloneref
+local hookRaw = {
+    getrawmetatable = (type(getrawmetatable) == "function" and getrawmetatable) or executorFunction("getrawmetatable"),
+    isreadonly = (type(isreadonly) == "function" and isreadonly) or executorFunction("isreadonly"),
+    setreadonly = (type(setreadonly) == "function" and setreadonly) or executorFunction("setreadonly"),
+    getnamecallmethod = (type(getnamecallmethod) == "function" and getnamecallmethod) or executorFunction("getnamecallmethod"),
+    checkcaller = (type(checkcaller) == "function" and checkcaller) or executorFunction("checkcaller"),
+    newcclosure = realNewcclosure,
+}
 local ugc = game or Game
 if not ugc:IsLoaded() then
-    local y = pcall(function()
+    local loadSuccess = pcall(function()
         ugc:Load()
         ugc.Loaded:Wait()
     end)
-    if not y then repeat task.wait() until ugc:IsLoaded() end
+    if not loadSuccess then
+        repeat task.wait() until ugc:IsLoaded()
+    end
 end
-local GameName = select(2, xpcall(function() return ugc:GetService("MarketplaceService"):GetProductInfo(ugc.PlaceId).Name end, function(e) return "i don't know: "..e end))
-do
-    local thisid = 8657806289
-    local y, r = pcall(function()
-        local PlaceAsync = ugc:GetService("AssetService"):GetGamePlacesAsync(); if not PlaceAsync then return end
-        local Page = PlaceAsync:GetCurrentPage()
-        for _, t in pairs(Page) do
-            for _, pid in pairs(t) do
-                if pid == thisid then return true end
-            end
+local serviceCache = type(Genv.DVN_Services) == "table" and Genv.DVN_Services or {}
+Genv.DVN_Services = serviceCache
+local function GetSafeService(serviceName, skipClone)
+    if type(serviceName) ~= "string" or serviceName == "" then return end
+    local cached = serviceCache[serviceName]
+    if cached then
+        return cached
+    end
+    local service
+    local success, result = pcall(function() return ugc:GetService(serviceName) end)
+    if success and result then
+        service = result
+    end
+    if not service then
+        success, result = pcall(function() return ugc.FindService(ugc, serviceName) end)
+        if success and result then
+            service = result
+        end
+    end
+    if not service then
+        success, result = pcall(function() return ugc.service(ugc, serviceName) end)
+        if success and result then
+            service = result
+        end
+    end
+    if not service then
+        success, result = pcall(function() return ugc[serviceName] end)
+        if success and result then
+            service = result
+        end
+    end
+    if service and not skipClone and type(cloneref) == "function" then
+        local cloneSuccess, cloned = pcall(cloneref, service)
+        if cloneSuccess and cloned then
+            service = cloned
+        end
+    end
+    if service then
+        serviceCache[serviceName] = service
+    end
+    return service
+end
+local function callValidFunc(object, key, ...)
+    if object == nil then
+        return false, "invalid object"
+    end
+    local method = safeIndex(object, key)
+    if type(method) ~= "function" then
+        return false, "invalid method"
+    end
+    local args = table.pack(...)
+    local success, result = pcall(function()
+        return method(object, table.unpack(args, 1, args.n))
+    end)
+    if success then
+        return true, result
+    end
+    return false, result
+end
+local function notifyLoadError(url, message)
+    local text = tostring(message or "unknown error")
+    pcall(function()
+        local StarterGui = GetSafeService("StarterGui")
+        if StarterGui and type(safeIndex(StarterGui, "SetCore")) == "function" then
+            StarterGui:SetCore("SendNotification", {
+                Title = "DVN Script Error",
+                Text = text,
+                Duration = 8,
+            })
         end
     end)
-    if not r or ugc.PlaceId ~= thisid then return warn("you're run this script on a different game!!\n", GameName) end
+    warn("[DVN] " .. tostring(url) .. " -> " .. text)
 end
-local WindUI = loadstring(ugc:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
-local this = {version = '0.8.1, testing only', author = {'artsynia', 'fxengif'}}
-local Players = ugc:GetService("Players")
-local RunService = ugc:GetService("RunService")
-local UserInputService = ugc:GetService("UserInputService")
-local ReplicatedStorage = ugc:GetService("ReplicatedStorage")local Lighting = ugc:GetService("Lighting")
-local ProximityPromptService = ugc:GetService("ProximityPromptService")
-local Workspace = ugc:GetService("Workspace") or workspace
-local LocalPlayer = Players.LocalPlayer
+local function fetchRawUrl(url)
+    local attempts = {}
+    if type(safeIndex(ugc, "HttpGet")) == "function" then
+        table.insert(attempts, function()
+            return ugc:HttpGet(url)
+        end)
+    end
+    if type(safeIndex(ugc, "HttpGetAsync")) == "function" then
+        table.insert(attempts, function()
+            return ugc:HttpGetAsync(url)
+        end)
+    end
+    if type(requestFunction) == "function" then
+        table.insert(attempts, function()
+            local response = requestFunction({Url = url, Method = "GET"})
+            if type(response) == "string" then
+                return response
+            end
+            if type(response) == "table" then
+                local body = safeIndex(response, "Body") or safeIndex(response, "body")
+                if type(body) == "string" then
+                    return body
+                end
+            end
+            return nil
+        end)
+    end
+    local lastError = "no HTTP method available"
+    for _, attempt in ipairs(attempts) do
+        local success, result = pcall(attempt)
+        if success and type(result) == "string" and #result > 0 then
+            return result
+        end
+        lastError = success and "empty response" or result
+    end
+    return nil, lastError
+end
+local function RequestLoadRawHttp(url, shouldLoad, extraArg, silentNotify)
+    local raw, fetchError = fetchRawUrl(url)
+    if type(raw) ~= "string" or raw == "" then
+        if not silentNotify then
+            notifyLoadError(url, fetchError or "failed to fetch")
+        end
+        return nil
+    end
+    if not shouldLoad then
+        return raw
+    end
+    if type(loadChunk) ~= "function" then
+        if not silentNotify then
+            notifyLoadError(url, "loadstring is unavailable")
+        end
+        return nil
+    end
+    local compileSuccess, chunk = pcall(loadChunk, raw)
+    if not compileSuccess or type(chunk) ~= "function" then
+        if not silentNotify then
+            notifyLoadError(url, compileSuccess and "loadstring did not return a function" or chunk)
+        end
+        return nil
+    end
+    local results = table.pack(pcall(chunk, extraArg))
+    if not results[1] then
+        if not silentNotify then
+            notifyLoadError(url, results[2])
+        end
+        return nil
+    end
+    return table.unpack(results, 2, results.n)
+end
+local oldWindow = Genv.DVN_Window
+if oldWindow then
+    local destroy = safeIndex(oldWindow, "Destroy")
+    if type(destroy) == "function" then
+        pcall(destroy, oldWindow)
+    end
+    Genv.DVN_Window = nil
+end
+local MarketplaceService = GetSafeService("MarketplaceService")
+local GameName = "i don't know"
+do
+    local success, info = callValidFunc(MarketplaceService, "GetProductInfo", ugc.PlaceId)
+    if success and type(info) == "table" and type(info.Name) == "string" and info.Name ~= "" then
+        GameName = info.Name
+    end
+end
+local function IsGameValid()
+    local targetId = 8657806289
+    local success, result = pcall(function()
+        local assetService = GetSafeService("AssetService")
+        if not assetService then return end
+        local placeAsync = assetService:GetGamePlacesAsync()
+        if not placeAsync then return end
+        local page = placeAsync:GetCurrentPage()
+        if type(page) ~= "table" then
+            return
+        end
+        for _, entry in pairs(page) do
+            for _, placeId in pairs(entry) do
+                if placeId == targetId then
+                    return true
+                end
+            end
+        end
+        return false
+    end)
+    if success and result == true then
+        return true
+    end
+    return ugc.PlaceId == targetId
+end
+if not IsGameValid() then
+    return warn("you're run this script on a different game!!\n", GameName)
+end
+local WindUI = RequestLoadRawHttp("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua", true)
+if type(WindUI) ~= "table" then
+    return warn("[DVN] Failed to load WindUI.")
+end
+local this = {version = '1.0.4, testing only', author = {'artsynia', 'fxengif'}}
+local Players = GetSafeService("Players")
+local RunService = GetSafeService("RunService")
+local UserInputService = GetSafeService("UserInputService")
+local ReplicatedStorage = GetSafeService("ReplicatedStorage")
+local Lighting = GetSafeService("Lighting")
+local ProximityPromptService = GetSafeService("ProximityPromptService")
+local LocalizationService = GetSafeService("LocalizationService")
+local Workspace = GetSafeService("Workspace") or workspace
+local LocalPlayer = Players and Players.LocalPlayer
+if not LocalPlayer and Players then
+    pcall(function()
+        LocalPlayer = Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
+    end)
+end
+if not LocalPlayer then
+    return warn("[DVN] LocalPlayer not found.")
+end
 local isMobile = (function()
-    local IsOnMobile
+    local IsOnMobile = false
+    if not UserInputService then
+        return false
+    end
     xpcall(function()
-        IsOnMobile = table.find({Enum.Platform.Android, Enum.Platform.IOS}, UserInputService:GetPlatform())
+        IsOnMobile = table.find({Enum.Platform.Android, Enum.Platform.IOS}, UserInputService:GetPlatform()) ~= nil
     end, function()
         IsOnMobile = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
     end)
-    return IsOnMobile
+    return IsOnMobile == true
 end)()
-local genv = getgenv()
+local genv = Genv
 if type(genv.DVN) ~= "table" then
     genv.DVN = {}
 end
 local Config = genv.DVN
-local hook_connection, restore_connection, is_connection_hooked, get_hook_connections, restore_all_connections = loadstring(ugc:HttpGet("https://github.com/Backlostunking/Open-Source/raw/refs/heads/main/Function/RBXSignal.luau"))()
-restore_all_connections()
+Config.LoopVersion = (tonumber(Config.LoopVersion) or 0) + 1
+local CURRENT_LOOP_VERSION = Config.LoopVersion
+local function isLoopAlive()
+    return Config.LoopVersion == CURRENT_LOOP_VERSION
+end
+local RBXSignalURL = "https://raw.githubusercontent.com/Backlostunking/Open-Source/refs/heads/main/Function/RBXSignal.luau"
+local hook_connection, restore_connection, is_connection_hooked, get_hook_connections, restore_all_connections, get_connection_by_key, set_connection_env = RequestLoadRawHttp(RBXSignalURL, true, nil, true)
+if type(hook_connection) ~= "function" then
+    local fallbackEnv = nil
+    local function fallbackGetStorage()
+        local env = fallbackEnv or Genv
+        local storage = safeIndex(env, "_connection_hooks")
+        if type(storage) ~= "table" then
+            storage = {}
+            env._connection_hooks = storage
+            pcall(function()
+                setmetatable(storage, {__mode = "k"})
+            end)
+        end
+        return storage
+    end
+    set_connection_env = function(env)
+        if env == nil then
+            fallbackEnv = nil
+            return true
+        end
+        if type(env) == "string" then
+            local target = safeIndex(Genv, env)
+            if type(target) ~= "table" then
+                target = {}
+                Genv[env] = target
+            end
+            env = target
+        end
+        if type(env) ~= "table" then
+            return false
+        end
+        fallbackEnv = env
+        return true
+    end
+    get_hook_connections = function()
+        return fallbackGetStorage()
+    end
+    is_connection_hooked = function(obj, key)
+        if obj == nil or type(key) ~= "string" then
+            return false
+        end
+        local objectHooks = safeIndex(fallbackGetStorage(), obj)
+        if type(objectHooks) ~= "table" then
+            return false
+        end
+        local signalHooks = safeIndex(objectHooks, key)
+        if type(signalHooks) ~= "table" then
+            return false
+        end
+        local connections = safeIndex(signalHooks, "connections")
+        return type(connections) == "table" and #connections > 0
+    end
+    get_connection_by_key = function(key)
+        if type(key) ~= "string" then
+            return nil, false
+        end
+        for _, objectHooks in pairs(fallbackGetStorage()) do
+            if type(objectHooks) == "table" then
+                local signalHooks = safeIndex(objectHooks, key)
+                if type(signalHooks) == "table" then
+                    local signal = safeIndex(signalHooks, "signal")
+                    if signal ~= nil then
+                        return signal, true
+                    end
+                end
+            end
+        end
+        return nil, false
+    end
+    restore_connection = function(obj, key, delayTime)
+        if obj == nil or type(key) ~= "string" then
+            return false
+        end
+        local function doRestore()
+            local storage = fallbackGetStorage()
+            local objectHooks = safeIndex(storage, obj)
+            if type(objectHooks) ~= "table" then
+                return false
+            end
+            local signalHooks = safeIndex(objectHooks, key)
+            if type(signalHooks) ~= "table" then
+                return false
+            end
+            local connections = safeIndex(signalHooks, "connections")
+            if type(connections) == "table" then
+                for index = #connections, 1, -1 do
+                    local connection = connections[index]
+                    if connection ~= nil then
+                        local disconnect = safeIndex(connection, "Disconnect") or safeIndex(connection, "disconnect")
+                        if type(disconnect) == "function" then
+                            pcall(disconnect, connection)
+                        end
+                    end
+                    connections[index] = nil
+                end
+            end
+            objectHooks[key] = nil
+            if next(objectHooks) == nil then
+                storage[obj] = nil
+            end
+            return true
+        end
+        if type(delayTime) == "number" and delayTime > 0 then
+            task.delay(delayTime, doRestore)
+            return true
+        end
+        return doRestore()
+    end
+    restore_all_connections = function(delayTime)
+        local storage = fallbackGetStorage()
+        local entries = {}
+        for obj, objectHooks in pairs(storage) do
+            if type(objectHooks) == "table" then
+                for key, signalHooks in pairs(objectHooks) do
+                    if type(signalHooks) == "table" then
+                        table.insert(entries, {obj = obj, key = key, signalHooks = signalHooks})
+                    end
+                end
+            end
+        end
+        local function doRestoreAll()
+            for _, entry in ipairs(entries) do
+                local objectHooks = safeIndex(fallbackGetStorage(), entry.obj)
+                if type(objectHooks) == "table" and safeIndex(objectHooks, entry.key) == entry.signalHooks then
+                    restore_connection(entry.obj, entry.key)
+                end
+            end
+            return true
+        end
+        if type(delayTime) == "number" and delayTime > 0 then
+            task.delay(delayTime, doRestoreAll)
+            return true
+        end
+        return doRestoreAll()
+    end
+    hook_connection = function(obj, key, signal, func, usingOnce, autoRestore)
+        if obj == nil or type(key) ~= "string" or signal == nil or type(func) ~= "function" then
+            return nil, false
+        end
+        if autoRestore then
+            restore_connection(obj, key)
+        end
+        local storage = fallbackGetStorage()
+        local objectHooks = safeIndex(storage, obj)
+        if type(objectHooks) ~= "table" then
+            objectHooks = {}
+            storage[obj] = objectHooks
+        end
+        local signalHooks = safeIndex(objectHooks, key)
+        if type(signalHooks) ~= "table" then
+            signalHooks = {connections = {}}
+            objectHooks[key] = signalHooks
+        end
+        local connections = safeIndex(signalHooks, "connections")
+        if type(connections) ~= "table" then
+            connections = {}
+            signalHooks.connections = connections
+        end
+        if #connections > 0 then
+            if safeIndex(signalHooks, "signal") == nil then
+                signalHooks.signal = signal
+            end
+            return nil, false
+        end
+        local callback = function(...)
+            pcall(func, ...)
+            if usingOnce == true then
+                restore_connection(obj, key)
+            end
+        end
+        local function connectSignal()
+            if usingOnce == true then
+                local once = safeIndex(signal, "Once") or safeIndex(signal, "once")
+                if type(once) == "function" then
+                    return once(signal, callback)
+                end
+            end
+            local connectFn = safeIndex(signal, "Connect") or safeIndex(signal, "connect")
+            if type(connectFn) == "function" then
+                return connectFn(signal, callback)
+            end
+            return nil
+        end
+        local success, connection = pcall(connectSignal)
+        if not success or connection == nil then
+            objectHooks[key] = nil
+            if next(objectHooks) == nil then
+                storage[obj] = nil
+            end
+            return nil, false
+        end
+        signalHooks.signal = signal
+        table.insert(connections, connection)
+        return key, true
+    end
+end
+local connectionStore = genv.DVN_Connections
+if type(connectionStore) ~= "table" then
+    connectionStore = {}
+    genv.DVN_Connections = connectionStore
+end
+if type(set_connection_env) == "function" then
+    pcall(set_connection_env, nil)
+    if type(restore_all_connections) == "function" then
+        pcall(restore_all_connections)
+    end
+    pcall(set_connection_env, connectionStore)
+    if type(restore_all_connections) == "function" then
+        pcall(restore_all_connections)
+    end
+elseif type(restore_all_connections) == "function" then
+    pcall(restore_all_connections)
+end
 Config.DamageEnabled = Config.DamageEnabled or false
 Config.DamageMultiplier = Config.DamageMultiplier or 5
 Config.Aimbot = Config.Aimbot or false
@@ -110,6 +592,588 @@ Config.InstantPrompts = Config.InstantPrompts or false
 Config.AutoPickup = Config.AutoPickup or false
 Config.Fullbright = Config.Fullbright or false
 Config.NoFog = Config.NoFog or false
+local hookState = type(Genv.DVN_HookState) == "table" and Genv.DVN_HookState or {}
+Genv.DVN_HookState = hookState
+hookState.generateHitToken = function()
+    local httpService = GetSafeService("HttpService")
+    if httpService then
+        local success, guid = pcall(httpService.GenerateGUID, httpService, false)
+        if success and type(guid) == "string" and #guid > 0 then
+            return guid
+        end
+    end
+    hookState.hitTokenCounter = (tonumber(hookState.hitTokenCounter) or 0) + 1
+    return string.format("YACHIYO-%d-%d-%d", os.time(), hookState.hitTokenCounter, math.random(100000, 999999))
+end
+if type(hookState.required) ~= "table" then
+    hookState.required = {}
+end
+if type(hookState.missing) ~= "table" then
+    hookState.missing = {}
+end
+if hookState.gunModHookEnabled == nil then
+    hookState.gunModHookEnabled = false
+end
+if Genv.DVN_DamageHooked or Genv.DVN_GunHookInstalled then
+    Genv.multiplier = false
+    Genv.gunModHookEnabled = false
+end
+local function probeNamecallHook()
+    if hookState.installed ~= true then
+        hookState.working = false
+        return false
+    end
+    if type(hookRaw.getnamecallmethod) ~= "function" then
+        hookState.working = false
+        return false
+    end
+    local probes = {
+        function()
+            return ugc:GetService("Players")
+        end,
+        function()
+            return ugc:GetChildren()
+        end,
+        function()
+            return ugc:IsLoaded()
+        end,
+    }
+    for _, probe in ipairs(probes) do
+        hookState.probeToken = true
+        hookState.probeMethod = nil
+        local success, result = pcall(probe)
+        hookState.probeToken = nil
+        if success and result ~= nil and type(hookState.probeMethod) == "string" then
+            hookState.working = true
+            hookState.probeMethod = nil
+            return true
+        end
+    end
+    hookState.working = false
+    hookState.probeMethod = nil
+    return false
+end
+local function installNamecallHookOnce()
+    if hookState.attempted == true then
+        if hookState.installed == true then
+            return probeNamecallHook()
+        end
+        hookState.working = false
+        return false
+    end
+    hookState.attempted = true
+    hookState.installed = false
+    hookState.working = false
+    hookState.reason = ""
+    local missing = {}
+    local requiredList = {
+        {"getrawmetatable", hookRaw.getrawmetatable},
+        {"isreadonly", hookRaw.isreadonly},
+        {"setreadonly", hookRaw.setreadonly},
+        {"getnamecallmethod", hookRaw.getnamecallmethod},
+    }
+    for _, entry in ipairs(requiredList) do
+        local name, fn = entry[1], entry[2]
+        local exists = type(fn) == "function"
+        hookState.required[name] = exists
+        if not exists then
+            table.insert(missing, name)
+        end
+    end
+    hookState.required.newcclosure = type(hookRaw.newcclosure) == "function"
+    hookState.missing = missing
+    if #missing > 0 then
+        hookState.reason = "missing: " .. table.concat(missing, ", ")
+        return false
+    end
+    local metatableOk, mt = pcall(hookRaw.getrawmetatable, ugc)
+    if not metatableOk or mt == nil then
+        hookState.reason = "getrawmetatable failed"
+        return false
+    end
+    local originalNamecall = safeIndex(mt, "__namecall")
+    if type(originalNamecall) ~= "function" then
+        hookState.reason = "__namecall missing"
+        return false
+    end
+    local readonlyOk, wasReadonly = pcall(hookRaw.isreadonly, mt)
+    if not readonlyOk then
+        hookState.reason = "isreadonly failed"
+        return false
+    end
+    local unlockOk = pcall(hookRaw.setreadonly, mt, false)
+    if not unlockOk then
+        hookState.reason = "setreadonly failed"
+        return false
+    end
+    local wrapper = newcclosure(function(self, ...)
+        local method
+        if type(hookRaw.getnamecallmethod) == "function" then
+            local methodOk, value = pcall(hookRaw.getnamecallmethod)
+            if methodOk then
+                method = value
+            end
+        end
+        if hookState.probeToken then
+            hookState.probeMethod = method
+        end
+        if method == "FireServer" then
+            local args = table.pack(...)
+            if Config.Aimbot and Config.AimbotMode == "Silent" then
+                local remote = hookState.silentRemote
+                if (not remote or remote.Parent == nil) and type(hookState.findSilentRemote) == "function" then
+                    local findOk, found = pcall(hookState.findSilentRemote)
+                    if findOk and found then
+                        remote = found
+                        hookState.silentRemote = found
+                    end
+                end
+                if remote and self == remote then
+                    local skip = false
+                    if type(hookState.checkCaller) == "function" then
+                        local callerOk, isCaller = pcall(hookState.checkCaller)
+                        if callerOk and isCaller then
+                            skip = true
+                        end
+                    end
+                    if not skip and type(hookState.resolveSilentTarget) == "function" then
+                        local targetOk, targetPart = pcall(hookState.resolveSilentTarget)
+                        if targetOk and targetPart then
+                            local origin = args[1]
+                            if typeof(origin) == "Vector3" then
+                                local direction = targetPart.Position - origin
+                                if direction.Magnitude > 0.001 then
+                                    args[2] = direction.Unit
+                                    return originalNamecall(self, table.unpack(args, 1, args.n))
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+            local nameOk, name = pcall(function()
+                return self.Name
+            end)
+            if nameOk and type(name) == "string" then
+                if Config.DamageEnabled and (name == "VerifyHit" or name == "VerifyThrowHit") then
+                    local times = math.max(1, tonumber(Config.DamageMultiplier) or 1)
+                    for _ = 2, times do
+                        if name == "VerifyHit" and type(args[2]) == "string" then
+                            local hitArgs = table.pack(table.unpack(args, 1, args.n))
+                            hitArgs[2] = hookState.generateHitToken()
+                            pcall(originalNamecall, self, table.unpack(hitArgs, 1, hitArgs.n))
+                        else
+                            pcall(originalNamecall, self, table.unpack(args, 1, args.n))
+                        end
+                    end
+                elseif hookState.gunModHookEnabled then
+                    if name == "VerifyFire" and Config.RapidFire then
+                        return nil
+                    end
+                    if name == "VerifyReload" and Config.NoReload then
+                        return nil
+                    end
+                end
+            end
+            return originalNamecall(self, table.unpack(args, 1, args.n))
+        end
+        return originalNamecall(self, ...)
+    end)
+    local assignOk = pcall(function()
+        mt.__namecall = wrapper
+    end)
+    pcall(hookRaw.setreadonly, mt, wasReadonly)
+    if not assignOk then
+        hookState.reason = "assign failed"
+        return false
+    end
+    hookState.installed = true
+    if not probeNamecallHook() then
+        pcall(hookRaw.setreadonly, mt, false)
+        pcall(function()
+            mt.__namecall = originalNamecall
+        end)
+        pcall(hookRaw.setreadonly, mt, wasReadonly)
+        hookState.installed = false
+        hookState.reason = "probe failed"
+        return false
+    end
+    hookState.installCount = (tonumber(hookState.installCount) or 0) + 1
+    hookState.reason = ""
+    return true
+end
+installNamecallHookOnce()
+local function detectLanguage()
+    local localeId
+    pcall(function()
+        localeId = LocalPlayer.LocaleId
+    end)
+    if not localeId or localeId == "" then
+        pcall(function()
+            localeId = LocalPlayer.localeId
+        end)
+    end
+    if not localeId or localeId == "" then
+        pcall(function()
+            local translator = LocalizationService:GetTranslatorForPlayerAsync(LocalPlayer)
+            if translator then
+                localeId = translator.LocaleId
+            end
+        end)
+    end
+    if not localeId or localeId == "" then
+        pcall(function()
+            localeId = LocalizationService.RobloxLocaleId
+        end)
+    end
+    if tostring(localeId or ""):lower():sub(1, 2) == "ja" then
+        return "ja-jp"
+    end
+    return "en-us"
+end
+Config.Language = Config.Language or detectLanguage()
+Config.Theme = Config.Theme or "Midnight"
+Config.ToggleKey = Config.ToggleKey or "RightShift"
+local jaJP = {
+    ["Combat"] = "戦闘",
+    ["ESP & Kills"] = "ESP & キル",
+    ["Misc"] = "その他",
+    ["Settings"] = "設定",
+    ["Overview"] = "概要",
+    ["Language"] = "言語",
+    ["Appearance"] = "外観",
+    ["Interface"] = "インターフェース",
+    ["Theme"] = "テーマ",
+    ["Dark"] = "ダーク",
+    ["Light"] = "ライト",
+    ["Rose"] = "ローズ",
+    ["Plant"] = "プラント",
+    ["Red"] = "レッド",
+    ["Indigo"] = "インディゴ",
+    ["Sky"] = "スカイ",
+    ["Violet"] = "バイオレット",
+    ["Amber"] = "アンバー",
+    ["Emerald"] = "エメラルド",
+    ["Midnight"] = "ミッドナイト",
+    ["Crimson"] = "クリムゾン",
+    ["MonokaiPro"] = "モノカイプロ",
+    ["CottonCandy"] = "コットンキャンディ",
+    ["Rainbow"] = "レインボー",
+    ["Mellowsi"] = "メロウシー",
+    ["Select the UI language"] = "UIの言語を選択",
+    ["Select the UI theme"] = "UIのテーマを選択",
+    ["Open UI"] = "UIを開く",
+    ["Damage"] = "ダメージ",
+    ["Damage Multiplier"] = "ダメージ倍率",
+    ["Re-fires VerifyHit extra times per hit"] = "1ヒットにつきVerifyHitを追加で再発射",
+    ["Multiplier Amount"] = "倍率の値",
+    ["How many extra times to fire per hit"] = "1ヒットにつき追加で発射する回数",
+    ["Aimbot"] = "エイムボット",
+    ["Fires VerifyHit when an enemy is near your cursor (works in third person)"] = "カーソル付近の敵にVerifyHitを発射 (三人称でも動作)",
+    ["Aimbot Mode"] = "エイムボットモード",
+    ["VerifyHit = remote hits (safe), Silent = redirects your real bullets"] = "VerifyHit = リモートヒット (安全)、Silent = 実際の弾を誘導",
+    ["Aim Target"] = "エイム対象",
+    ["Auto = center on mobile, cursor on PC. Center = screen center (first person). Cursor = follows your mouse (third person)"] = "Auto = モバイルは中央、PCはカーソル。Center = 画面中央 (一人称)。Cursor = マウス追従 (三人称)",
+    ["FOV (pixels)"] = "FOV (ピクセル)",
+    ["Radius of the circle around your cursor"] = "カーソル周りのサークルの半径",
+    ["Fire Rate Limit"] = "発射速度制限",
+    ["Minimum seconds between aimbot shots"] = "エイムボットの射撃間隔の最小秒数",
+    ["Wall Check"] = "壁チェック",
+    ["Only target enemies you can actually see (slower)"] = "実際に見える敵のみを対象 (低速)",
+    ["Show FOV Circle"] = "FOVサークル表示",
+    ["Draws the FOV radius around your cursor"] = "カーソル周りのFOV半径を描画",
+    ["FOV Circle Color"] = "FOVサークルカラー",
+    ["Auto Shot & Melee"] = "自動射撃 & 近接",
+    ["Auto Shot"] = "自動射撃",
+    ["Fires your gun automatically when an enemy is in the FOV"] = "FOV内に敵がいる時に自動で射撃",
+    ["Auto Shot When"] = "自動射撃条件",
+    ["In FOV = always, While Aiming = only when holding right mouse"] = "In FOV = 常時、While Aiming = 右クリック押下時のみ",
+    ["Auto Melee"] = "自動近接",
+    ["Swings your melee tool automatically when an enemy is close"] = "敵が近くにいる時に近接ツールを自動で振る",
+    ["Melee Range"] = "近接範囲",
+    ["How close an enemy must be before auto melee swings"] = "自動近接が発動する敵との距離",
+    ["Auto Delay"] = "自動遅延",
+    ["Seconds between automatic gun shots or melee swings"] = "自動射撃または近接攻撃の間隔 (秒)",
+    ["Bullet Remote Assist"] = "弾丸リモート補助",
+    ["Kill Aura also fires ReplicateBullet at machines (useful vs high HP)"] = "キルオーラが機械にもReplicateBulletを発射 (高HPに有効)",
+    ["Enemy Detection"] = "敵検出",
+    ["Search Mode"] = "検索モード",
+    ["Fast/Smart = GetChildren, Deep = GetDescendants (slower)"] = "Fast/Smart = GetChildren、Deep = GetDescendants (低速)",
+    ["Gun Mods"] = "銃改造",
+    ["Gun Mod Mode"] = "銃改造モード",
+    ["Attr = set attributes, Hook = block VerifyFire/VerifyReload"] = "Attr = 属性を設定、Hook = VerifyFire/VerifyReloadをブロック",
+    ["Infinite Ammo"] = "無限弾薬",
+    ["Keeps ammo and mags full"] = "弾薬とマガジンを満タンに保持",
+    ["Ammo Amount"] = "弾薬量",
+    ["1 = normal clip size, 10 = ten times the clip size and mags"] = "1 = 通常の弾倉サイズ、10 = 弾倉とマガジンが10倍",
+    ["No Reload"] = "リロードなし",
+    ["Instant reload speed"] = "即時リロード速度",
+    ["Reload Speed"] = "リロード速度",
+    ["10 = very slow, 100 = instant reload"] = "10 = 非常に遅い、100 = 即時リロード",
+    ["Rapid Fire"] = "高速連射",
+    ["Raises weapon fire rate"] = "武器の発射速度を上昇",
+    ["Fire Rate"] = "発射速度",
+    ["1 = very slow, 999 = maximum fire rate"] = "1 = 非常に遅い、999 = 最大発射速度",
+    ["No Spread"] = "拡散なし",
+    ["Reduces weapon spread"] = "武器の拡散を軽減",
+    ["Spread Removal"] = "拡散除去",
+    ["0 = normal spread, 100 = zero spread"] = "0 = 通常の拡散、100 = 拡散なし",
+    ["No Recoil"] = "反動なし",
+    ["Reduces weapon recoil"] = "武器の反動を軽減",
+    ["Recoil Removal"] = "反動除去",
+    ["0 = normal recoil, 100 = zero recoil"] = "0 = 通常の反動、100 = 反動なし",
+    ["Movement"] = "移動",
+    ["Speed Boost"] = "移動速度ブースト",
+    ["Increases walk speed"] = "歩行速度を増加",
+    ["Speed Multiplier"] = "速度倍率",
+    ["Lock WalkSpeed"] = "移動速度固定",
+    ["Prevents the game from resetting your speed"] = "ゲームによる速度リセットを防止",
+    ["TP Walk"] = "TPウォーク",
+    ["Teleport-based movement (bypasses speed checks)"] = "テレポート移動 (速度チェックを回避)",
+    ["TP Walk Speed"] = "TPウォーク速度",
+    ["Jump"] = "ジャンプ",
+    ["Jump Power"] = "ジャンプ力",
+    ["Increases jump height"] = "ジャンプの高さを増加",
+    ["Jump Power Value"] = "ジャンプ力の値",
+    ["Lock Jump Power"] = "ジャンプ力固定",
+    ["Keeps your JumpPower set when the game changes it"] = "ゲームに変更されてもジャンプ力を維持",
+    ["Fly"] = "飛行",
+    ["Move with your joystick, tilt the camera up/down to change altitude"] = "ジョイスティックで移動、カメラを上下に傾けて高度を変更",
+    ["WASD + Space/Ctrl to fly, camera-relative"] = "WASD + Space/Ctrlで飛行、カメラ基準",
+    ["Fly Speed"] = "飛行速度",
+    ["Mobile Fly"] = "モバイル飛行",
+    ["Fly uses your normal joystick. Move the joystick to fly, and tilt the camera up or down to change altitude."] = "通常のジョイスティックで飛行。ジョイスティックで移動し、カメラを上下に傾けて高度を変更。",
+    ["Infinite Jump"] = "無限ジャンプ",
+    ["Jump in mid-air at any time"] = "空中でいつでもジャンプ",
+    ["Toggle UI Key"] = "UI切替キー",
+    ["Press to open/close the menu"] = "メニューを開閉するキー",
+    ["Enemy ESP"] = "敵ESP",
+    ["Enable ESP"] = "ESPを有効化",
+    ["Name + health + distance for all enemies"] = "全敵の名前 + 体力 + 距離",
+    ["ESP Color"] = "ESPカラー",
+    ["Show Names"] = "名前表示",
+    ["Enemy name above their head"] = "敵の頭上に名前を表示",
+    ["Show Health"] = "体力表示",
+    ["Current / max health"] = "現在 / 最大体力",
+    ["Show Distance"] = "距離表示",
+    ["Distance from you in studs"] = "自分からの距離 (スタッド)",
+    ["Chams"] = "チャム",
+    ["Highlight box through walls"] = "壁越しにハイライト表示",
+    ["Tracers"] = "トレーサー",
+    ["Line from a screen origin to each enemy"] = "画面の原点から各敵へのライン",
+    ["Tracer Origin"] = "トレーサー原点",
+    ["Where tracer lines start on screen"] = "トレーサーラインの画面上の開始位置",
+    ["Custom Origin X (%)"] = "カスタム原点 X (%)",
+    ["Percent of screen width for the Custom origin"] = "カスタム原点の画面の幅に対する割合",
+    ["Custom Origin Y (%)"] = "カスタム原点 Y (%)",
+    ["Percent of screen height for the Custom origin"] = "カスタム原点の画面の高さに対する割合",
+    ["Kill Aura"] = "キルオーラ",
+    ["Auto-hits the closest enemy in range"] = "範囲内の最も近い敵を自動で攻撃",
+    ["Aura Range (studs)"] = "オーラ範囲 (スタッド)",
+    ["Hit Interval (seconds)"] = "ヒット間隔 (秒)",
+    ["Lower = faster hits, higher = fewer remote calls"] = "低い = 高速ヒット、高い = リモート呼び出しを削減",
+    ["Kill All"] = "全滅",
+    ["Kill All (Loop)"] = "全滅 (ループ)",
+    ["Fires VerifyHit at every enemy"] = "すべての敵にVerifyHitを発射",
+    ["Kill All Delay"] = "全滅遅延",
+    ["Seconds between each enemy"] = "各敵への間隔 (秒)",
+    ["Kill All (Once)"] = "全滅 (1回)",
+    ["One-shot clear, then restores your previous Kill All state"] = "1回で全滅させ、以前の全滅状態に戻す",
+    ["World"] = "ワールド",
+    ["Fullbright"] = "フルブライト",
+    ["Max brightness, no shadows"] = "最大輝度、影なし",
+    ["No Fog"] = "霧なし",
+    ["Removes all fog and atmospheric density"] = "すべての霧と大気の濃度を削除",
+    ["Interaction"] = "インタラクション",
+    ["Instant Prompts"] = "即時プロンプト",
+    ["All proximity prompts activate instantly"] = "すべての近接プロンプトが即時に作動",
+    ["Auto Pickup"] = "自動回収",
+    ["Automatically fires nearby proximity prompts"] = "近くの近接プロンプトを自動で発動",
+    ["NoClip"] = "ノークリップ",
+    ["Walk through walls and objects"] = "壁やオブジェクトをすり抜け",
+    ["Spin Bot"] = "スピンボット",
+    ["Spins your character automatically"] = "キャラクターを自動で回転",
+    ["Spin Speed"] = "回転速度",
+    ["Executor Info"] = "エグゼキューター情報",
+    ["Current Session"] = "現在のセッション",
+    ["Refresh"] = "更新",
+    ["Re-check executor and identity"] = "エグゼキューターとIDを再確認",
+    ["Credits"] = "クレジット",
+    ["Project"] = "プロジェクト",
+    ["Executor"] = "エグゼキューター",
+    ["Identity"] = "アイデンティティ",
+    ["Platform"] = "プラットフォーム",
+    ["Mobile"] = "モバイル",
+    ["Game"] = "ゲーム",
+    ["Namecall"] = "Namecall",
+    ["Hook"] = "フック",
+    ["Drawing"] = "描画",
+    ["Installed"] = "インストール済み",
+    ["Not Installed"] = "未インストール",
+    ["Pass"] = "合格",
+    ["Failed"] = "失敗",
+    ["Fully Support"] = "完全対応",
+    ["Yes"] = "はい",
+    ["No"] = "いいえ",
+    ["Unknown"] = "不明",
+    ["Script"] = "スクリプト",
+    ["Author"] = "作者",
+    ["WindUI"] = "WindUI",
+    ["testing only"] = "テストのみ",
+    ["1.0.4, testing only"] = "1.0.4, テストのみ",
+    ["Close Window"] = "ウィンドウを閉じる",
+    ["Do you want to close this window? You will not be able to open it again."] = "このウィンドウを閉じますか？再度開くことはできません。",
+    ["Cancel"] = "キャンセル",
+    ["Apply"] = "適用",
+    ["Search..."] = "検索...",
+    ["No results found"] = "検索結果なし",
+    ["This tab is Empty"] = "このタブは空です",
+}
+local function loc(text)
+    if type(text) ~= "string" then
+        return text
+    end
+    if Config.Language == "ja-jp" then
+        return jaJP[text] or text
+    end
+    return text
+end
+local function locVersion(versionText)
+    local text = tostring(versionText)
+    if Config.Language == "ja-jp" then
+        local translated = jaJP[text]
+        if translated then
+            return translated
+        end
+        local suffix = jaJP["testing only"]
+        if suffix then
+            return (text:gsub("testing only", suffix))
+        end
+    end
+    return text
+end
+local windUIBuiltinTexts = {
+    "Close Window",
+    "Do you want to close this window? You will not be able to open it again.",
+    "Cancel",
+    "Apply",
+    "Search...",
+    "No results found",
+    "This tab is Empty",
+}
+local windUIBuiltinLookup = {}
+for _, text in ipairs(windUIBuiltinTexts) do
+    windUIBuiltinLookup[text] = text
+    local translated = jaJP[text]
+    if translated then
+        windUIBuiltinLookup[translated] = text
+    end
+end
+local function translateWindUIText(text)
+    local source = windUIBuiltinLookup[text]
+    if source then
+        return loc(source)
+    end
+    return text
+end
+local function translateWindUIObject(obj)
+    if not obj then
+        return
+    end
+    pcall(function()
+        if obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox") then
+            local text = obj.Text
+            local translated = translateWindUIText(text)
+            if translated ~= text then
+                obj.Text = translated
+            end
+            if obj:IsA("TextBox") then
+                local placeholder = obj.PlaceholderText
+                local translatedPlaceholder = translateWindUIText(placeholder)
+                if translatedPlaceholder ~= placeholder then
+                    obj.PlaceholderText = translatedPlaceholder
+                end
+            end
+        end
+    end)
+end
+local function translateWindUIBuiltins(root)
+    if not root then
+        return
+    end
+    translateWindUIObject(root)
+    for _, descendant in ipairs(root:GetDescendants()) do
+        translateWindUIObject(descendant)
+    end
+end
+local windowRoot
+local Window
+local localizedElements = {}
+localizedElements.theme = {}
+local refreshOverviewText
+local function applyLanguage()
+    for _, item in ipairs(localizedElements) do
+        if item.setter then
+            pcall(item.setter, loc(item.title))
+        else
+            local element = item.obj
+            if element then
+                if item.title and element.SetTitle then
+                    pcall(element.SetTitle, element, loc(item.title))
+                end
+                if item.desc and element.SetDesc then
+                    pcall(element.SetDesc, element, loc(item.desc))
+                end
+            end
+        end
+    end
+    if localizedElements.theme.refresh then
+        localizedElements.theme.refresh()
+    end
+    if windowRoot then
+        translateWindUIBuiltins(windowRoot)
+    end
+    if Window and type(Window.SetTitle) == "function" then
+        pcall(Window.SetTitle, Window, GameName .. ": " .. locVersion(this.version))
+    end
+    if refreshOverviewText then
+        refreshOverviewText()
+    end
+end
+local function wrapTab(tab)
+    local proxy = {}
+    setmetatable(proxy, {
+        __index = function(_, method)
+            local value = tab[method]
+            if type(value) ~= "function" then
+                return value
+            end
+            return function(_, options, ...)
+                local rawTitle, rawDesc
+                if type(options) == "table" then
+                    rawTitle = options.Title
+                    rawDesc = options.Desc
+                    if rawTitle then
+                        options.Title = loc(rawTitle)
+                    end
+                    if rawDesc then
+                        options.Desc = loc(rawDesc)
+                    end
+                end
+                local result = value(tab, options, ...)
+                if type(options) == "table" and result and (rawTitle or rawDesc) then
+                    localizedElements[#localizedElements + 1] = {
+                        obj = result,
+                        title = rawTitle,
+                        desc = rawDesc,
+                    }
+                end
+                return result
+            end
+        end,
+    })
+    return proxy
+end
 local function safeDisconnect(obj, key)
     if key then
         return restore_connection(obj, key)
@@ -235,29 +1299,6 @@ end
 local function toggleNoFog(enabled)
     Config.NoFog = enabled
     refreshLightingState()
-end
-genv.multiplier = Config.DamageEnabled
-genv.multiplytimes = Config.DamageMultiplier
-if not genv.DVN_DamageHooked then
-    genv.DVN_DamageHooked = true
-    local mt = getrawmetatable(ugc)
-    local oldreadonly = isreadonly(mt)
-    setreadonly(mt, false)
-    local oldNamecall = mt.__namecall
-    mt.__namecall = newcclosure(function(self, ...)
-        if genv.multiplier and getnamecallmethod() == "FireServer" then
-            local name = self.Name
-            if name == "VerifyHit" or name == "VerifyThrowHit" then
-                local args = {...}
-                local times = math.max(1, tonumber(genv.multiplytimes) or 1)
-                for _ = 2, times do
-                    oldNamecall(self, table.unpack(args))
-                end
-            end
-        end
-        return oldNamecall(self, ...)
-    end)
-    setreadonly(mt, oldreadonly)
 end
 local machineCache = setmetatable({}, {__mode = "k"})
 local hitboxCache = setmetatable({}, {__mode = "k"})
@@ -634,7 +1675,7 @@ local function isGunTool(tool)
 end
 local function findTool()
     local character = getCharacter()
-    if not character then return nil end
+    if not character then return end
     return character:FindFirstChildOfClass("Tool")
 end
 local function fireVerifyHit(tool, humanoid, hitbox, myHRP)
@@ -644,7 +1685,7 @@ local function fireVerifyHit(tool, humanoid, hitbox, myHRP)
     if isGunTool(tool) then
         verifyHit:FireServer(humanoid, hitbox.Position, myHRP.Position, hitbox)
     else
-        verifyHit:FireServer(humanoid, "#YACHIYOOO")
+        verifyHit:FireServer(humanoid, hookState.generateHitToken())
     end
 end
 local gunModAccum = 0
@@ -743,9 +1784,11 @@ local function stopGunModLoop()
     safeDisconnect(RunService, "DVN_GunModHeartbeat")
     gunModAccum = 0
 end
-local function applyGunModHook() genv.gunModHookEnabled = true end
+local function applyGunModHook()
+    hookState.gunModHookEnabled = true
+end
 local function removeGunModHook()
-    genv.gunModHookEnabled = false
+    hookState.gunModHookEnabled = false
 end
 local function refreshGunMods()
     if not anyGunModEnabled() then
@@ -780,26 +1823,6 @@ local function refreshGunMods()
             end
         end)
     end
-end
-if not genv.DVN_GunHookInstalled then
-    genv.DVN_GunHookInstalled = true
-    local mtGun = getrawmetatable(ugc)
-    local oldReadonlyGun = isreadonly(mtGun)
-    setreadonly(mtGun, false)
-    local oldNamecallGun = mtGun.__namecall
-    mtGun.__namecall = newcclosure(function(self, ...)
-        if genv.gunModHookEnabled and getnamecallmethod() == "FireServer" then
-            local name = self.Name
-            if name == "VerifyFire" and Config.RapidFire then
-                return nil
-            end
-            if name == "VerifyReload" and Config.NoReload then
-                return nil
-            end
-        end
-        return oldNamecallGun(self, ...)
-    end)
-    setreadonly(mtGun, oldReadonlyGun)
 end
 refreshGunMods()
 local noClipOriginals = setmetatable({}, {__mode = "k"})
@@ -1077,7 +2100,7 @@ local function startSpeedLock()
     Config.SpeedLock = true
     if speedLockThread then return end
     speedLockThread = task.spawn(function()
-        while Config.SpeedLock do
+        while Config.SpeedLock and isLoopAlive() do
             local humanoid = getHumanoidOf()
             if humanoid then
                 humanoid.WalkSpeed = lastSpeedLockValue
@@ -1122,7 +2145,7 @@ local function startJumpPowerLock()
     Config.JumpPowerLock = true
     if jumpPowerLockThread then return end
     jumpPowerLockThread = task.spawn(function()
-        while Config.JumpPowerLock do
+        while Config.JumpPowerLock and isLoopAlive() do
             local humanoid = getHumanoidOf()
             if humanoid then
                 humanoid.UseJumpPower = true
@@ -1160,9 +2183,9 @@ hook_connection(LocalPlayer, "DVN_CharacterAdded", LocalPlayer.CharacterAdded, f
 end)
 local function findReplicateBullet()
     local remotes = ReplicatedStorage:FindFirstChild("Remotes")
-    if not remotes then return nil end
+    if not remotes then return end
     local replication = remotes:FindFirstChild("Replication")
-    if not replication then return nil end
+    if not replication then return end
     return replication:FindFirstChild("ReplicateBullet")
 end
 local function fireReplicateBullet(hitbox)
@@ -1277,24 +2300,92 @@ end
 local espObjects = {}
 local espAccum = 0
 local ESP_INTERVAL = 0.1
+local guiClosed = false
 local drawingAvailable = false
-pcall(function()
-    if Drawing and Drawing.new then
-        local test = Drawing.new("Line")
-        if test then
-            test:Remove()
-            drawingAvailable = true
-        end
+local circleDrawingAvailable = false
+local drawingWorking = false
+local function testDrawingSupport()
+    drawingAvailable = false
+    circleDrawingAvailable = false
+    drawingWorking = false
+    local lib = Drawing
+    if lib == nil or type(lib.new) ~= "function" then
+        return false
     end
-end)
+    local lineSuccess = false
+    local circleSuccess = false
+    pcall(function()
+        local line = lib.new("Line")
+        if line then
+            local setupSuccess = pcall(function()
+                line.Color = Color3.fromRGB(255, 255, 255)
+                line.Thickness = 1
+                line.Transparency = 1
+                line.Visible = false
+                line.From = Vector2.zero
+                line.To = Vector2.new(1, 1)
+            end)
+            local removeSuccess = pcall(function()
+                line:Remove()
+            end)
+            lineSuccess = setupSuccess and removeSuccess
+        end
+    end)
+    pcall(function()
+        local circle = lib.new("Circle")
+        if circle then
+            local setupSuccess = pcall(function()
+                circle.Position = Vector2.new(1, 1)
+                circle.Radius = 10
+                circle.Thickness = 1
+                circle.NumSides = 60
+                circle.Filled = false
+                circle.Transparency = 1
+                circle.Color = Color3.fromRGB(255, 255, 255)
+                circle.Visible = false
+            end)
+            local removeSuccess = pcall(function()
+                circle:Remove()
+            end)
+            circleSuccess = setupSuccess and removeSuccess
+        end
+    end)
+    drawingAvailable = lineSuccess
+    circleDrawingAvailable = circleSuccess
+    drawingWorking = lineSuccess and circleSuccess
+    return drawingWorking
+end
+testDrawingSupport()
 local fovCircle
+local function removeFovCircle()
+    local circle = fovCircle
+    fovCircle = nil
+    local shared = genv.DVN_FovCircle
+    if circle then
+        pcall(function()
+            circle:Remove()
+        end)
+    end
+    if shared and shared ~= circle then
+        pcall(function()
+            shared:Remove()
+        end)
+    end
+    genv.DVN_FovCircle = nil
+end
 local function stopFovLoop()
     if fovCircle then
         fovCircle.Visible = false
     end
 end
 local function updateFovCircle()
-    if not drawingAvailable then return end
+    if guiClosed then
+        if fovCircle then
+            removeFovCircle()
+        end
+        return
+    end
+    if not circleDrawingAvailable then return end
     local active = (Config.Aimbot or Config.AutoShot) and Config.AimbotShowFOV
     if not active then
         if fovCircle then
@@ -1303,10 +2394,10 @@ local function updateFovCircle()
         return
     end
     if not fovCircle then
-        local gl, circle = pcall(function()
+        local success, circle = pcall(function()
             return Drawing.new("Circle")
         end)
-        if gl and circle then
+        if success and circle then
             circle.Thickness = 1.5
             circle.NumSides = 60
             circle.Filled = false
@@ -1329,6 +2420,18 @@ if oldFovCircle then
     genv.DVN_FovCircle = nil
 end
 hook_connection(RunService, "DVN_Fov", RunService.Heartbeat, updateFovCircle)
+hookState.resolveSilentTarget = function()
+    local _, targetPart = getBestScreenTarget(Config.AimbotFOV)
+    return targetPart
+end
+hookState.findSilentRemote = function()
+    local remote = findReplicateBullet()
+    if remote then
+        hookState.silentRemote = remote
+    end
+    return remote
+end
+hookState.checkCaller = hookRaw.checkcaller
 local function createESP(model)
     local existing = espObjects[model]
     if existing then return existing end
@@ -1387,11 +2490,11 @@ local function createESP(model)
         obj.billboard = billboard
         obj.adornee = hrp
     end
-    if Config.ESP_Tracer and drawingAvailable then
-        local gl, line = pcall(function()
+    if Config.ESP_Tracer and drawingAvailable and not guiClosed then
+        local success, line = pcall(function()
             return Drawing.new("Line")
         end)
-        if gl and line then
+        if success and line then
             line.Color = color
             line.Thickness = 1.5
             line.Transparency = 0.7
@@ -1542,6 +2645,18 @@ local function refreshESP()
         pcall(espStep)
     end
 end
+local function cleanupDrawings()
+    removeFovCircle()
+    for _, obj in pairs(espObjects) do
+        if obj.tracer then
+            local tracer = obj.tracer
+            obj.tracer = nil
+            pcall(function()
+                tracer:Remove()
+            end)
+        end
+    end
+end
 local killAuraAccum = 0
 local function killAuraStep()
     local character = getCharacter()
@@ -1589,7 +2704,7 @@ local function toggleKillAll(enabled)
         if killAllRunning then return end
         killAllRunning = true
         task.spawn(function()
-            while killAllRunning and Config.KillAll do
+            while killAllRunning and Config.KillAll and isLoopAlive() do
                 pcall(function()
                     local character = getCharacter()
                     local humanoid = getHumanoidOf(character)
@@ -1630,51 +2745,14 @@ local function toggleKillAll(enabled)
     end
 end
 local lastAimFire = 0
-local silentAimHooked = false
-local canCheckCaller = type(checkcaller) == "function"
 local function installSilentAimHook()
-    if silentAimHooked then return end
-    if genv.DVN_SilentHooked then
-        silentAimHooked = true
-        return
+    if hookState.installed ~= true then
+        return false
     end
-    local remote = findReplicateBullet()
-    if not remote then
-        task.delay(2, function()
-            if not silentAimHooked and Config.Aimbot and Config.AimbotMode == "Silent" then
-                installSilentAimHook()
-            end
-        end)
-        return
+    if type(hookState.findSilentRemote) == "function" then
+        pcall(hookState.findSilentRemote)
     end
-    local mtSilent = getrawmetatable(ugc)
-    local oldReadonlySilent = isreadonly(mtSilent)
-    setreadonly(mtSilent, false)
-    local oldNamecallSilent = mtSilent.__namecall
-    mtSilent.__namecall = newcclosure(function(self, ...)
-        if self == remote
-            and getnamecallmethod() == "FireServer"
-            and (not canCheckCaller or not checkcaller())
-            and Config.Aimbot
-            and Config.AimbotMode == "Silent" then
-            local args = {...}
-            local origin = args[1]
-            if typeof(origin) == "Vector3" then
-                local _, targetPart = getBestScreenTarget(Config.AimbotFOV)
-                if targetPart then
-                    local direction = targetPart.Position - origin
-                    if direction.Magnitude > 0.001 then
-                        args[2] = direction.Unit
-                        return oldNamecallSilent(self, table.unpack(args))
-                    end
-                end
-            end
-        end
-        return oldNamecallSilent(self, ...)
-    end)
-    setreadonly(mtSilent, oldReadonlySilent)
-    silentAimHooked = true
-    genv.DVN_SilentHooked = true
+    return hookState.working == true
 end
 local function startAimbot()
     if is_connection_hooked(RunService, "DVN_Aimbot") then return end
@@ -1758,49 +2836,213 @@ local function refreshAutoCombat()
         end)
     end
 end
-local Window = WindUI:CreateWindow{
-    Title = GameName..": "..this.version,
+local themeNames = {}
+do
+    local success, themes = pcall(function()
+        return WindUI:GetThemes()
+    end)
+    if success and type(themes) == "table" then
+        for name in pairs(themes) do
+            themeNames[#themeNames + 1] = name
+        end
+    end
+    if #themeNames == 0 then
+        themeNames = {"Dark", "Light", "Rose", "Plant", "Red", "Indigo", "Sky", "Violet", "Amber", "Emerald", "Midnight", "Crimson", "MonokaiPro", "CottonCandy", "Rainbow", "Mellowsi"}
+    end
+    table.sort(themeNames)
+    local validTheme = false
+    for _, name in ipairs(themeNames) do
+        if name == Config.Theme then
+            validTheme = true
+            break
+        end
+    end
+    if not validTheme then
+        Config.Theme = "Dark"
+    end
+end
+localizedElements.theme.options = {}
+for _, name in ipairs(themeNames) do
+    localizedElements.theme.options[#localizedElements.theme.options + 1] = {Title = loc(name), Value = name}
+end
+localizedElements.theme.find = function(name)
+    for _, option in ipairs(localizedElements.theme.options) do
+        if option.Value == name then
+            return option
+        end
+    end
+    return localizedElements.theme.options[1]
+end
+localizedElements.theme.refresh = function()
+    local dropdown = localizedElements.theme.dropdown
+    if not dropdown then
+        return
+    end
+    for _, option in ipairs(localizedElements.theme.options) do
+        option.Title = loc(option.Value)
+    end
+    local selected = localizedElements.theme.find(Config.Theme)
+    pcall(function()
+        dropdown.Value = selected
+        dropdown:Refresh(localizedElements.theme.options)
+        dropdown:Display()
+    end)
+end
+local function keyCodeFromName(name)
+    local success, code = pcall(function()
+        return Enum.KeyCode[name]
+    end)
+    if success and code then
+        return code
+    end
+    return Enum.KeyCode.RightShift
+end
+Window = WindUI:CreateWindow{
+    Title = GameName .. ": " .. locVersion(this.version),
     Icon = "moon",
-    Author = "artsynia, fxengif",
+    Author = table.concat(this.author, ", "),
     Folder = "DummiesVsNoobs-Yuri",
     Size = UDim2.fromOffset(520, 420),
-    Theme = "Dark",
-    ToggleKey = Enum.KeyCode.RightShift,
+    Theme = Config.Theme,
+    ToggleKey = keyCodeFromName(Config.ToggleKey),
     Transparency = true,
     Resizable = true,
     SideBarWidth = 180,
     OpenButton = {
-        Title = "Open UI",
+        Title = loc("Open UI"),
         Icon = "monitor",
         CornerRadius = UDim.new(0, 15),
         StrokeThickness = 2,
         Color = ColorSequence.new(
             Color3.fromHex("#ffffff"),
-            Color3.fromHex("#a2a0a0")
+            Color3.fromHex("#a9bce8")
         ),
         OnlyMobile = false,
         Enabled = true,
         Draggable = true,
     },
 }
+Genv.DVN_Window = Window
+if type(Window.Dialog) == "function" then
+    local originalDialog = Window.Dialog
+    Window.Dialog = function(self, options, ...)
+        if type(options) == "table" then
+            if type(options.Title) == "string" then
+                options.Title = loc(options.Title)
+            end
+            if type(options.Content) == "string" then
+                options.Content = loc(options.Content)
+            end
+            if type(options.Buttons) == "table" then
+                for _, button in ipairs(options.Buttons) do
+                    if type(button) == "table" and type(button.Title) == "string" then
+                        button.Title = loc(button.Title)
+                    end
+                end
+            end
+        end
+        return originalDialog(self, options, ...)
+    end
+end
+local closeEvent = Instance.new("BindableEvent")
+closeEvent.Name = "DVN_OnClose"
+Genv.DVN_OnClose = closeEvent
+local destroyHandled = false
+local function fireCloseEvent()
+    if closeEvent then
+        pcall(function()
+            closeEvent:Fire()
+        end)
+    end
+end
+local function handleOpen()
+    guiClosed = false
+    pcall(updateFovCircle)
+end
+local function handleDestroy()
+    if destroyHandled then
+        return
+    end
+    destroyHandled = true
+    guiClosed = true
+    cleanupDrawings()
+    fireCloseEvent()
+    local models = {}
+    for model in pairs(espObjects) do
+        table.insert(models, model)
+    end
+    for _, model in pairs(models) do
+        destroyESP(model)
+    end
+    if Genv.DVN_Window == Window then
+        Config.LoopVersion = (tonumber(Config.LoopVersion) or 0) + 1
+        if type(restore_all_connections) == "function" then
+            pcall(restore_all_connections)
+        end
+        Genv.DVN_Window = nil
+    end
+end
+if type(Window.OnOpen) == "function" then
+    pcall(function()
+        Window:OnOpen(handleOpen)
+    end)
+end
+if type(Window.OnDestroy) == "function" then
+    pcall(function()
+        Window:OnDestroy(handleDestroy)
+    end)
+end
+local function createTab(title, icon)
+    local tab = Window:Tab({Title = loc(title), Icon = icon})
+    localizedElements[#localizedElements + 1] = {
+        title = title,
+        setter = function(text)
+            tab.Title = text
+            local main = tab.UIElements and tab.UIElements.Main
+            if not main then
+                return
+            end
+            local label = main.Frame and main.Frame.TextLabel
+            if label then
+                label.Text = text
+            end
+            local canvas = tab.UIElements.ContainerFrameCanvas
+            local tabTitle = canvas and canvas:FindFirstChild("TabTitle")
+            local titleLabel = tabTitle and tabTitle:FindFirstChild("TextLabel", true)
+            if titleLabel then
+                titleLabel.Text = text
+            end
+        end,
+    }
+    return wrapTab(tab)
+end
 local Tabs = {
-    Combat = Window:Tab{
-        Title = "Combat",
-        Icon = "crosshair",
-    },
-    ESP = Window:Tab{
-        Title = "ESP & Kills",
-        Icon = "eye",
-    },
-    Misc = Window:Tab{
-        Title = "Misc",
-        Icon = "settings",
-    },
-    Overview = Window:Tab{
-        Title = "Overview",
-        Icon = "info",
-    },
+    Combat = createTab("Combat", "crosshair"),
+    ESP = createTab("ESP & Kills", "eye"),
+    Misc = createTab("Misc", "settings"),
+    Overview = createTab("Overview", "info"),
+    Settings = createTab("Settings", "sliders-horizontal"),
 }
+do
+    local main = Tabs.Combat.UIElements and Tabs.Combat.UIElements.Main
+    if main then
+        local guiRoot = main
+        while guiRoot.Parent and not guiRoot:IsA("ScreenGui") do
+            guiRoot = guiRoot.Parent
+        end
+        windowRoot = guiRoot
+        localizedElements[#localizedElements + 1] = {
+            title = "Open UI",
+            setter = function(text)
+                for _, d in pairs(guiRoot:GetDescendants()) do
+                    if d:IsA("TextLabel") and (d.Text == "Open UI" or d.Text == "UIを開く") then
+                        d.Text = text
+                    end
+                end
+            end,
+        }
+    end
+end
 Tabs.Combat:Select()
 Tabs.Combat:Section({Title = "Damage"})
 Tabs.Combat:Toggle({
@@ -1809,7 +3051,6 @@ Tabs.Combat:Toggle({
     Value = Config.DamageEnabled,
     Callback = function(state)
         Config.DamageEnabled = state
-        genv.multiplier = state
     end,
 })
 Tabs.Combat:Slider({
@@ -1823,7 +3064,6 @@ Tabs.Combat:Slider({
     },
     Callback = function(value)
         Config.DamageMultiplier = value
-        genv.multiplytimes = value
     end,
 })
 Tabs.Combat:Section({Title = "Aimbot"})
@@ -2273,20 +3513,6 @@ Tabs.Combat:Toggle({
         end
     end,
 })
-Tabs.Combat:Section({Title = "Settings"})
-Tabs.Combat:Keybind({
-    Title = "Toggle UI Key",
-    Desc = "Press to open/close the menu",
-    Value = "RightShift",
-    Callback = function(value)
-        local gl, code = pcall(function()
-            return Enum.KeyCode[value]
-        end)
-        if gl and code then
-            Window:SetToggleKey(code)
-        end
-    end,
-})
 Tabs.ESP:Section({Title = "Enemy ESP"})
 Tabs.ESP:Toggle({
     Title = "Enable ESP",
@@ -2533,14 +3759,71 @@ Tabs.Misc:Slider({
         Config.SpinSpeed = value
     end,
 })
+Tabs.Settings:Section({Title = "Interface"})
+Tabs.Settings:Keybind({
+    Title = "Toggle UI Key",
+    Desc = "Press to open/close the menu",
+    Value = Config.ToggleKey,
+    Callback = function(value)
+        local success, code = pcall(function()
+            return Enum.KeyCode[value]
+        end)
+        if success and code then
+            Config.ToggleKey = value
+            Window:SetToggleKey(code)
+        end
+    end,
+})
+localizedElements.theme.dropdown = Tabs.Settings:Dropdown({
+    Title = "Theme",
+    Desc = "Select the UI theme",
+    Value = localizedElements.theme.find(Config.Theme),
+    Values = localizedElements.theme.options,
+    Callback = function(option)
+        local themeName = type(option) == "table" and (option.Value or option.Title) or option
+        if type(themeName) ~= "string" then
+            return
+        end
+        Config.Theme = themeName
+        pcall(function()
+            WindUI:SetTheme(themeName)
+        end)
+    end,
+})
+Tabs.Settings:Section({Title = "Language"})
+local languageOptions = {
+    {Title = "en-us (US)", Value = "en-us"},
+    {Title = "ja-jp (日本)", Value = "ja-jp"},
+}
+local function languageOptionFor(code)
+    for _, option in ipairs(languageOptions) do
+        if option.Value == code then
+            return option
+        end
+    end
+    return languageOptions[1]
+end
+Tabs.Settings:Dropdown({
+    Title = "Language",
+    Desc = "Select the UI language",
+    Value = languageOptionFor(Config.Language),
+    Values = languageOptions,
+    Callback = function(value)
+        local code = type(value) == "table" and (value.Value or value.Title) or value
+        if code == "en-us" or code == "ja-jp" then
+            Config.Language = code
+            applyLanguage()
+        end
+    end,
+})
 Tabs.Overview:Section({Title = "Executor Info"})
 local function getExecutorName()
     local env = getgenv()
     for _, name in ipairs({"identifyexecutor", "getexecutorname", "getexecutor"}) do
         local fn = env[name]
         if type(fn) == "function" then
-            local gl, result = pcall(fn)
-            if gl and type(result) == "string" and result ~= "" then
+            local success, result = pcall(fn)
+            if success and type(result) == "string" and result ~= "" then
                 return result
             end
         end
@@ -2552,15 +3835,15 @@ local function getIdentityLevel()
     for _, name in ipairs({"getidentity", "getthreadidentity", "getidentitylevel"}) do
         local fn = env[name]
         if type(fn) == "function" then
-            local gl, value = pcall(fn)
-            if gl and value ~= nil then
+            local success, value = pcall(fn)
+            if success and value ~= nil then
                 return tostring(value)
             end
         end
     end
     if env.syn and type(env.syn.get_identity) == "function" then
-        local gl, value = pcall(env.syn.get_identity)
-        if gl and value ~= nil then
+        local success, value = pcall(env.syn.get_identity)
+        if success and value ~= nil then
             return tostring(value)
         end
     end
@@ -2574,19 +3857,38 @@ local function hasFunction(name)
 end
 local function buildOverviewText()
     local platformName = "Unknown"
-    pcall(function()
+    xpcall(function()
+        platformName = tostring(UserInputService:GetPlatform().Name)
+    end, function()
         platformName = tostring(UserInputService:GetPlatform()):gsub("Enum.Platform.", "")
     end)
+    local hookInstalled = hookState.installed == true
+    local hookWorking = false
+    if hookInstalled then
+        hookWorking = probeNamecallHook()
+    end
+    local drawingOk = testDrawingSupport()
+    local fullySupported = hookInstalled and hookWorking and drawingOk
+    local hookText
+    if hookInstalled then
+        hookText = loc("Installed") .. " / " .. (hookWorking and loc("Pass") or loc("Failed"))
+    else
+        hookText = loc("Not Installed") .. " / " .. loc("Failed")
+    end
     local lines = {
-        "Executor: " .. getExecutorName(),
-        "Identity: " .. getIdentityLevel(),
-        "Platform: " .. platformName,
-        "Mobile: " .. (isMobile and "Yes" or "No"),
-        "Game: " .. GameName .. ": " .. tostring(ugc.GameId) .. " / " .. tostring(ugc.PlaceId),
-        "Namecall: " .. hasFunction("getrawmetatable"),
-        "Fully Support: " .. tostring(drawingAvailable),
+        loc("Executor") .. ": " .. loc(getExecutorName()),
+        loc("Identity") .. ": " .. loc(getIdentityLevel()),
+        loc("Platform") .. ": " .. platformName,
+        loc("Mobile") .. ": " .. (isMobile and loc("Yes") or loc("No")),
+        loc("Game") .. ": " .. GameName .. ": " .. tostring(ugc.GameId) .. " / " .. tostring(ugc.PlaceId),
+        loc("Hook") .. ": " .. hookText,
+        loc("Drawing") .. ": " .. (drawingOk and loc("Pass") or loc("Failed")),
+        loc("Fully Support") .. ": " .. (fullySupported and loc("Yes") or loc("No")),
     }
     return table.concat(lines, "\n")
+end
+local function buildProjectText()
+    return loc("Script") .. ": " .. locVersion(this.version) .. "\n" .. loc("Author") .. ": " .. table.concat(this.author, ", ") .. "\n" .. loc("WindUI") .. ": " .. tostring(WindUI.Version)
 end
 local overviewParagraph = Tabs.Overview:Paragraph({
     Title = "Current Session", Desc = buildOverviewText()
@@ -2599,7 +3901,21 @@ Tabs.Overview:Button({
     end,
 })
 Tabs.Overview:Section({Title = "Credits"})
-Tabs.Overview:Paragraph({Title = "Project", Desc = "Script: " .. this.version .. "\nAnthor: " .. table.concat(this.author, ", ") .. "\nWindUI: " .. tostring(WindUI.Version)})
+local projectParagraph = Tabs.Overview:Paragraph({Title = "Project", Desc = buildProjectText()})
+refreshOverviewText = function()
+    pcall(function()
+        overviewParagraph:SetDesc(buildOverviewText())
+        projectParagraph:SetDesc(buildProjectText())
+    end)
+end
+if windowRoot then
+    applyLanguage()
+    hook_connection(windowRoot, "DVN_WindUILocalize", windowRoot.DescendantAdded, function(descendant)
+        task.defer(function()
+            translateWindUIObject(descendant)
+        end)
+    end)
+end
 task.spawn(function()
     if Config.SpeedEnabled then applySpeed() end
     if Config.JumpPowerEnabled then applyJumpPower() end
