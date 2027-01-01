@@ -1,4 +1,4 @@
--- version 1.6.8
+-- version 1.6.8 (I)
 --[[
 -- comment from fxengif: Quick Example:
 hook_connection, restore_connection, is_connection_hooked, get_hook_connections, restore_all_connections = loadstring(game:HttpGet("https://github.com/Backlostunking/Open-Source/raw/refs/heads/main/Function/RBXSignal.luau"))()
@@ -25,6 +25,7 @@ local t, f = true, false
 local typeofValue = (type(typeof) == "function" and typeof) or type
 local genv = (type(getgenv) == "function" and getgenv()) or _G
 if type(genv) ~= "table" then genv = _G end
+local customEnv: { [any]: any }? = nil
 local function yIndex(value: any, index: any): any
     if value == nil then return nil end
     local reply, result = pcall(function()
@@ -34,13 +35,31 @@ local function yIndex(value: any, index: any): any
     return nil
 end
 local function getHooks(): { [any]: any }
-    local hooks = yIndex(genv, "_connection_hooks")
+    local env = customEnv or genv
+    local hooks = yIndex(env, "_connection_hooks")
     if type(hooks) ~= "table" then
         hooks = {}
-        genv._connection_hooks = hooks
+        env._connection_hooks = hooks
         pcall(setmetatable, hooks, {__mode = "k"})
     end
     return hooks
+end
+function set_connection_env(env: any?): boolean
+    if env == nil then
+        customEnv = nil
+        return t
+    end
+    if type(env) == "string" then
+        local target = yIndex(genv, env)
+        if type(target) ~= "table" then
+            target = {}
+            genv[env] = target
+        end
+        env = target
+    end
+    if type(env) ~= "table" then return f end
+    customEnv = env
+    return t
 end
 local function isInstance(value: any): boolean
     if typeofValue(value) == "Instance" then return t end
@@ -146,6 +165,21 @@ function is_connection_hooked(obj: Instance?, key: string?): boolean
     if type(connections) ~= "table" then return f end
     return #connections > 0
 end
+function get_connection_by_key(key: string): (RBXScriptSignal?, boolean)
+    if type(key) ~= "string" then return nil, f end
+    for _, objectHooks in pairs(getHooks()) do
+        if type(objectHooks) == "table" then
+            local signalHooks = yIndex(objectHooks, key)
+            if type(signalHooks) == "table" then
+                local signal = yIndex(signalHooks, "signal")
+                if isSignal(signal) then
+                    return signal, t
+                end
+            end
+        end
+    end
+    return nil, f
+end
 function restore_connection(obj: Instance?, key: string?, delayTime: number?): boolean
     if not isInstance(obj) or type(key) ~= "string" then return f end
     local signalHooks = yIndex(yIndex(getHooks(), obj), key)
@@ -211,7 +245,12 @@ function hook_connection(obj: Instance?, key: string?, signal: RBXScriptSignal?,
         connections = {}
         signalHooks.connections = connections
     end
-    if #connections > 0 then return nil, f end
+    if #connections > 0 then
+        if yIndex(signalHooks, "signal") == nil then
+            signalHooks.signal = signal
+        end
+        return nil, f
+    end
     local once = usingOnce == true
     local callback = function(...)
         pcall(func, ...)
@@ -227,7 +266,8 @@ function hook_connection(obj: Instance?, key: string?, signal: RBXScriptSignal?,
         end
         return nil, f
     end
+    signalHooks.signal = signal
     table.insert(connections, connection)
     return key, t
 end
-return hook_connection, restore_connection, is_connection_hooked, get_hook_connections, restore_all_connections
+return hook_connection, restore_connection, is_connection_hooked, get_hook_connections, restore_all_connections, get_connection_by_key, set_connection_env
